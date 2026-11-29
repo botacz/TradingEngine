@@ -1,6 +1,7 @@
 import database.OrdersTable
 import database.PortfoliosTable
 import database.TradesTable
+import database.UsersTable
 import engine.Order
 import engine.OrderExecution
 import engine.OrderType
@@ -33,8 +34,8 @@ class TradingEngineTest {
             driver = "org.h2.Driver"
         )
         transaction {
-            SchemaUtils.drop(PortfoliosTable, TradesTable, OrdersTable)
-            SchemaUtils.create(PortfoliosTable, TradesTable, OrdersTable)
+            SchemaUtils.drop(UsersTable, PortfoliosTable, TradesTable, OrdersTable)
+            SchemaUtils.create(UsersTable, PortfoliosTable, TradesTable, OrdersTable)
         }
         portfolioRepository = PortfolioRepository()
         tradeRepository = TradeRepository()

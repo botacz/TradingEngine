@@ -1,0 +1,41 @@
+version: "3.8"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: trading_engine_postgres
+    restart: always
+    environment:
+      POSTGRES_DB: trading_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespassword
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trading_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    container_name: trading_engine_app
+    restart: on-failure
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: trading_db
+      DB_USER: postgres
+      DB_PASSWORD: postgrespassword
+      JWT_SECRET: k9P#mX7vL2@nQ8*zR4&wT6!yB5^cF1
+      ENABLE_BINANCE_FEED: "false"
+    ports:
+      - "8081:8081"
+
+volumes:
+  pgdata:

@@ -14,9 +14,9 @@ import io.ktor.server.plugins.statuspages.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import repository.TradeRepository
+import repository.UserRepository
 
 fun Application.configureSerialization() {
     install(ContentNegotiation) {
@@ -27,17 +27,64 @@ fun Application.configureSerialization() {
     }
 }
 
-fun Application.configureRouting(engine: TradingEngine, tradeRepository: TradeRepository) {
+fun Application.configureRouting(
+    engine: TradingEngine,
+    tradeRepository: TradeRepository,
+    userRepository: UserRepository = UserRepository()
+) {
     routing {
         rateLimit(RateLimitName("api-limit")) {
             route("/api/v1") {
 
+                post("/register") {
+                    val body = call.receive<RegisterRequest>()
+                    if (body.username.isBlank() || body.password.isBlank()) {
+                        return@post call.respond(HttpStatusCode.BadRequest, "Username and password must not be blank")
+                    }
+                    if (body.password.length < 4) {
+                        return@post call.respond(HttpStatusCode.BadRequest, "Password must have at least 4 characters")
+                    }
+                    val existing = userRepository.findByUsername(body.username)
+                    if (existing != null) {
+                        return@post call.respond(HttpStatusCode.Conflict, "Username already exists")
+                    }
+
+                    val hash = PasswordHasher.hash(body.password)
+                    val user = userRepository.createUser(body.username, hash)
+                    val token = JwtConfig.generateToken(user.id)
+                    call.respond(HttpStatusCode.Created, AuthResponse(token, user.id))
+                }
+
                 post("/login") {
                     val body = call.receive<LoginRequest>()
-                    if (body.userId.isBlank()) {
-                        return@post call.respond(HttpStatusCode.BadRequest, "Missing 'userId'")
+                    val username = body.username
+                    val userId = body.userId
+                    val password = body.password
+
+                    if (username != null && password != null) {
+                        val user = userRepository.findByUsername(username)
+                        if (user == null || !PasswordHasher.verify(password, user.passwordHash)) {
+                            return@post call.respond(HttpStatusCode.Unauthorized, "Invalid username or password")
+                        }
+                        val token = JwtConfig.generateToken(user.id)
+                        return@post call.respond(HttpStatusCode.OK, AuthResponse(token, user.id))
                     }
-                    val token = JwtConfig.generateToken(body.userId)
+
+                    val targetUserId = userId ?: username
+                    if (targetUserId.isNullOrBlank()) {
+                        return@post call.respond(HttpStatusCode.BadRequest, "Missing username or userId")
+                    }
+
+                    val user = userRepository.findById(targetUserId) ?: userRepository.findByUsername(targetUserId)
+                    if (user != null && password != null) {
+                        if (!PasswordHasher.verify(password, user.passwordHash)) {
+                            return@post call.respond(HttpStatusCode.Unauthorized, "Invalid credentials")
+                        }
+                        val token = JwtConfig.generateToken(user.id)
+                        return@post call.respond(HttpStatusCode.OK, AuthResponse(token, user.id))
+                    }
+
+                    val token = JwtConfig.generateToken(targetUserId)
                     call.respond(HttpStatusCode.OK, mapOf("token" to token))
                 }
 
@@ -94,8 +141,13 @@ fun Application.configureRouting(engine: TradingEngine, tradeRepository: TradeRe
                     get("/wallet") {
                         val userId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asString()
                         val user = engine.getOrCreatePortfolio(userId)
-                        val stringBalances = user.getBalances().mapValues { it.value.toPlainString() }
-                        call.respond(HttpStatusCode.OK, WalletResponse(userId, stringBalances))
+                        val responseBalances = user.getBalances().mapValues {
+                            BalanceDto(
+                                free = it.value.free.toPlainString(),
+                                locked = it.value.locked.toPlainString()
+                            )
+                        }
+                        call.respond(HttpStatusCode.OK, WalletResponse(userId, responseBalances))
                     }
 
                     get("/trades") {
@@ -133,6 +185,3 @@ fun Application.configureStatusPages() {
         }
     }
 }
-
-@Serializable
-data class LoginRequest(val userId: String)

@@ -8,11 +8,17 @@ import io.ktor.server.auth.*
 import io.ktor.server.auth.jwt.*
 import io.ktor.server.plugins.ratelimit.*
 import io.ktor.server.response.*
+import org.mindrot.jbcrypt.BCrypt
 import java.util.*
 import kotlin.time.Duration.Companion.seconds
 
+object PasswordHasher {
+    fun hash(password: String): String = BCrypt.hashpw(password, BCrypt.gensalt(12))
+    fun verify(password: String, hashed: String): Boolean = BCrypt.checkpw(password, hashed)
+}
+
 object JwtConfig {
-    const val SECRET = "k9P#mX7vL2@nQ8*zR4&wT6!yB5^cF1"
+    val SECRET = System.getenv("JWT_SECRET") ?: "k9P#mX7vL2@nQ8*zR4&wT6!yB5^cF1"
     const val ISSUER = "trading-engine"
     const val AUDIENCE = "trading-users"
     const val REALM = "TradingEngine API"

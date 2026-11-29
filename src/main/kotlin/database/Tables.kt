@@ -2,10 +2,20 @@ package database
 
 import org.jetbrains.exposed.sql.Table
 
+object UsersTable : Table("users") {
+    val id = varchar("id", 64)
+    val username = varchar("username", 64).uniqueIndex()
+    val passwordHash = varchar("password_hash", 256)
+    val createdAt = long("created_at")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
 object PortfoliosTable : Table("portfolios") {
     val userId = varchar("user_id", 64)
     val currency = varchar("currency", 10)
-    val balance = decimal("balance", 30, 8)
+    val freeBalance = decimal("free_balance", 30, 8)
+    val lockedBalance = decimal("locked_balance", 30, 8)
 
     override val primaryKey = PrimaryKey(userId, currency)
 }
@@ -35,5 +45,6 @@ object OrdersTable : Table("orders") {
     val takeProfitPrice = decimal("take_profit_price", 30, 8).nullable()
     val ocoGroupId = varchar("oco_group_id", 64).nullable()
     val timestamp = long("timestamp")
+
     override val primaryKey = PrimaryKey(id)
 }

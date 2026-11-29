@@ -85,24 +85,34 @@ class OrderBook(val symbol: String) {
         }
     }
 
-    fun deleteOrder(id: String): Boolean {
+    fun removeOrder(id: String): Order? {
         val removedBid = removeFromMap(bids, id)
-        val removedAsk = removeFromMap(asks, id)
-        return removedBid || removedAsk
+        if (removedBid != null) return removedBid
+        return removeFromMap(asks, id)
     }
 
-    private fun removeFromMap(map: TreeMap<BigDecimal, ArrayDeque<Order>>, id: String): Boolean {
+    fun deleteOrder(id: String): Boolean {
+        return removeOrder(id) != null
+    }
+
+    private fun removeFromMap(map: TreeMap<BigDecimal, ArrayDeque<Order>>, id: String): Order? {
         val iterator = map.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (entry.value.removeIf { it.id == id }) {
-                if (entry.value.isEmpty()) {
-                    iterator.remove()
+            val queue = entry.value
+            val orderIter = queue.iterator()
+            while (orderIter.hasNext()) {
+                val order = orderIter.next()
+                if (order.id == id) {
+                    orderIter.remove()
+                    if (queue.isEmpty()) {
+                        iterator.remove()
+                    }
+                    return order
                 }
-                return true
             }
         }
-        return false
+        return null
     }
 
     fun getBids(): List<Order> = bids.values.flatten()

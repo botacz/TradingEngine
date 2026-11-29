@@ -2,18 +2,20 @@
 
 # 🪙 Kotlin Trading Engine
 
-**A persistent order matching engine, real-time WebSocket broadcaster, and secured REST API built with Kotlin 2.0, Ktor, and PostgreSQL.**
+**A persistent, thread-safe order matching engine, real-time WebSocket broadcaster, and secured REST API built with Kotlin 2.0, Ktor, PostgreSQL, and Docker.**
 
-A clean, domain-driven exchange core implementing a continuous double-auction order book (`TreeMap` + FIFO queues), deterministic order execution (Limit, Market, Stop-Loss, Take-Profit, OCO), atomic balance accounting, JWT authentication, rate limiting, and database crash recovery.
+A production-minded exchange core implementing a continuous double-auction order book (`TreeMap` + FIFO queues), deterministic order execution (Limit, Market, Stop-Loss, Take-Profit, OCO), balance escrow accounting (Free vs. Locked), BCrypt authentication, atomic database transactions (ACID), live Binance stream ingestion, and Dockerized deployment.
 
-> 🚀 **Project Status: Functional Backend Prototype**  
-> This project demonstrates core exchange mechanics, algorithmic order matching, real-time streaming, and clean architecture on the JVM. See the [Technical Trade-offs & Planned Evolutions](#-technical-trade-offs--planned-evolutions) section for current design choices and future optimizations.
+> 🚀 **Project Status: Advanced Exchange Backend**  
+> This project demonstrates exchange mechanics, algorithmic order matching, thread-safe concurrency, real-time streaming, and clean domain-driven architecture on the JVM.
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![JVM](https://img.shields.io/badge/JVM-Java%2021-ED8B00?style=flat-square&logo=openjdk&logoColor=white)](https://adoptium.net/)
 [![Ktor](https://img.shields.io/badge/Ktor-2.3.8-black?style=flat-square&logo=ktor&logoColor=white)](https://ktor.io/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Exposed-336791?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](#license)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](https://www.docker.com/)
+[![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?style=flat-square&logo=github-actions&logoColor=white)](.github/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
 </div>
 
@@ -23,19 +25,21 @@ A clean, domain-driven exchange core implementing a continuous double-auction or
 
 - [Overview](#-overview)
 - [How It Works (System Architecture)](#-how-it-works-system-architecture)
-- [Order Lifecycle & Execution Logic](#-order-lifecycle--execution-logic)
+- [Order Lifecycle & Financial Escrow](#-order-lifecycle--financial-escrow)
   - [Supported Order Types](#supported-order-types)
   - [OCO (One-Cancels-the-Other) Orchestration](#oco-one-cancels-the-other-orchestration)
-  - [Pre-Trade Balance Checks & Settlement](#pre-trade-balance-checks--settlement)
-- [Technical Trade-offs & Planned Evolutions](#-technical-trade-offs--planned-evolutions)
-  - [1. Why `BigDecimal` is used now & What will replace it](#1-why-bigdecimal-is-used-now--what-will-replace-it)
-  - [2. Price-Level Bucketing (`TreeMap` + `ArrayDeque`)](#2-price-level-bucketing-treemap--arraydeque)
-  - [3. Concurrency & Concurrency Model](#3-concurrency--concurrency-model)
+  - [Balance Escrow (Free vs. Locked Balance)](#balance-escrow-free-vs-locked-balance)
+- [Technical Deep Dive & Concurrency](#-technical-deep-dive--concurrency)
+  - [1. Algorithmic Complexity of OrderBook (`TreeMap` + `ArrayDeque`)](#1-algorithmic-complexity-of-orderbook-treemap--arraydeque)
+  - [2. Thread Safety & Synchronization](#2-thread-safety--synchronization)
+  - [3. Atomic Database Transactions (ACID)](#3-atomic-database-transactions-acid)
+  - [4. Precision & Arithmetic](#4-precision--arithmetic)
+- [Real Market Data Ingestion (Binance Stream)](#-real-market-data-ingestion-binance-stream)
 - [Project Directory Structure](#-project-directory-structure)
-- [REST & WebSocket API Specification (v1)](#-rest--websocket-api-specification-v1)
-- [Getting Started & Local Setup](#-getting-started--local-setup)
-- [End-to-End Simulation Walkthrough](#-end-to-end-simulation-walkthrough)
-- [Testing & Verification](#-testing--verification)
+- [REST & WebSocket API Specification](#-rest--websocket-api-specification)
+- [Docker & Local Setup](#-docker--local-setup)
+- [End-to-End Walkthrough](#-end-to-end-walkthrough)
+- [Testing & Benchmarking](#-testing--benchmarking)
 - [Roadmap & Planned Next Steps](#-roadmap--planned-next-steps)
 - [License](#-license)
 
@@ -43,111 +47,72 @@ A clean, domain-driven exchange core implementing a continuous double-auction or
 
 ## 📌 Overview
 
-This project is a persistent **Order Matching & Trading Engine** designed to explore the mechanics behind modern financial exchanges and cryptocurrency spot markets.
+This project is a high-integrity **Order Matching & Trading Engine** designed to mirror the operational mechanics of institutional exchanges and modern cryptocurrency spot markets.
 
-Rather than relying on third-party trading libraries, the matching logic, order books, trigger monitors, and balance ledgers are implemented from scratch in pure Kotlin, backed by PostgreSQL persistence (JetBrains Exposed) and exposed via a JWT-secured REST API and WebSocket feed built with Ktor.
+The core matching logic, red-black tree price bucketing, balance ledgers, conditional trigger monitors, and WebSocket streams are developed natively in pure Kotlin, backed by PostgreSQL persistence via JetBrains Exposed, containerized with Docker Compose, and verified with automated concurrency test suites.
 
-### Key Goals
-- **Financial Precision:** Absolute protection against floating-point rounding errors using `BigDecimal`.
-- **Fair & Fast Execution:** Price-Time Priority (FIFO) matching backed by `TreeMap` price buckets and `ArrayDeque` queues.
-- **Persistence & Recovery:** Automatic state reload of active limit orders, pending triggers, and user wallets on server startup.
-- **Security & Validation:** JWT bearer authentication, IP-based rate limiting, and strict DTO payload validation.
+### Key Highlights
+- **Financial Integrity:** Strict escrow model separating Free and Locked balances to eliminate double-spending risks.
+- **BCrypt Authentication & JWT:** Secure credential storage using salted BCrypt hashes and stateless JWT Bearer authorization.
+- **Thread Safety:** Synchronization across Netty worker threads preventing race conditions and corrupted order books.
+- **ACID Settlement:** Atomic database transactions ensuring trades, order statuses, and wallet balance adjustments commit as a single unit of work.
+- **Live Binance Feed:** Background WebSocket client ingesting live trades from Binance (`wss://stream.binance.com:9443/ws/btcusdt@trade`) to trigger conditional Stop-Loss and Take-Profit orders.
+- **Tooling & CI:** Multi-stage `Dockerfile`, `docker-compose.yml` with healthchecks, and GitHub Actions CI workflow.
 
 ---
 
 ## 🏗️ How It Works (System Architecture)
 
-The system is split into the **Transport & Security Gateway** (Ktor REST, WebSockets, JWT Auth, Rate Limiting, StatusPages), the **Core Engine** (order matching, trigger monitoring, and balance ledger), and the **Persistence Layer** (JetBrains Exposed ORM + PostgreSQL/H2).
+The system is organized into modular layers: the **Gateway & Security Layer** (Ktor REST, JWT, Rate Limiting, StatusPages), the **Matching Engine** (OrderBook, Trigger Monitor, Escrow Ledger), the **Live Feed Connector** (Binance WebSocket client), and the **Persistence Layer** (PostgreSQL/H2 via Exposed).
 
 ```mermaid
 graph TD
     subgraph Client Layer
         C1[Trading Bot / HTTP Client]
         C2[WebSocket Market Stream Client]
+        BN[Binance Public Feed]
     end
 
     subgraph Transport & Security Layer [Ktor + Netty]
-        SEC["JWT Auth & Rate Limiter"]
+        AUTH["BCrypt & JWT Authentication"]
+        RATE["Rate Limiter (Token Bucket)"]
         API["REST Endpoints (/api/v1)"]
-        WS["WebSocket Feed (/ws/trades)"]
-        VAL["DTO Validation & StatusPages"]
+        WS["WebSocket Broadcaster (/ws/trades)"]
+        MKT["BinanceMarketDataService"]
     end
 
     subgraph Core Trading Engine
-        TE["TradingEngine (Coordinator)"]
+        TE["TradingEngine (ReentrantLock)"]
         OB["OrderBook (TreeMap + FIFO Queues)"]
         TRG["Trigger Monitor (Stop-Loss / TP / OCO)"]
-        PORT["UserPortfolio (Multi-Currency Balances)"]
+        PORT["UserPortfolio (Free vs Locked Balances)"]
     end
 
     subgraph Persistence Layer [JetBrains Exposed]
         DB[(PostgreSQL / H2 Database)]
     end
 
-    C1 -->|HTTP JSON + Bearer JWT| SEC --> API --> VAL --> TE
-    TE -->|1. Verify & Settle Balance| PORT
-    TE -->|2. Insert & Match Orders| OB
-    OB -->|3. Emit Executed Trades| TE
-    TE -->|4. Evaluate Trigger Prices| TRG
-    TRG -.->|5. Execute Conditional Order| TE
-    TE -->|6. Persist State| DB
-    TE -->|7. Broadcast Live Trades| WS --> C2
-```
-
-### Order Execution Sequence
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Client
-    participant Router as Ktor Router (JWT)
-    participant Engine as TradingEngine
-    participant Ledger as UserPortfolio
-    participant Book as OrderBook (TreeMap)
-    participant DB as PostgreSQL
-    participant WS as WebSocket Broadcaster
-
-    Client->>Router: POST /api/v1/orders (Bearer Token)
-    Router->>Engine: placeOrder(authenticatedUser, order)
-    
-    alt Pre-Trade Balance Verification
-        Engine->>Ledger: hasEnoughBalance(requiredAmount, currency)
-        alt Insufficient Balance
-            Ledger-->>Engine: false
-            Engine-->>Router: Throw IllegalArgumentException
-            Router-->>Client: 400 Bad Request ("Insufficient funds")
-        end
-    end
-
-    alt Conditional Order (STOP_LOSS / TAKE_PROFIT)
-        Engine->>DB: Persist Pending Trigger
-        Engine-->>Router: Accepted (0 Trades)
-        Router-->>Client: 201 Created (Status: ACCEPTED)
-    else Immediate / Limit Order
-        Engine->>Book: addOrder(order)
-        Engine->>Book: matchOrders()
-        Book-->>Engine: List<Trade> (Executed Fills)
-        
-        loop For each executed trade
-            Engine->>Ledger: Buyer: -USD, +Asset | Seller: -Asset, +USD
-            Engine->>DB: Save Trade & Update Balances/Orders
-            Engine->>WS: Broadcast Trade JSON
-        end
-        
-        Engine-->>Router: List<Trade>
-        Router-->>Client: 201 Created (ORD-ID, Trades Executed)
-    end
+    C1 -->|HTTP JSON + Bearer JWT| AUTH --> RATE --> API --> TE
+    BN -.->|wss://stream.binance.com| MKT -->|Price Updates| TE
+    TE -->|1. Lock Escrow Funds| PORT
+    TE -->|2. Insert Order| OB
+    OB -->|3. Match Orders & Emit Trades| TE
+    TE -->|4. Settle Balances Atomically| PORT
+    TE -->|5. Evaluate Trigger Prices| TRG
+    TRG -.->|6. Execute Conditional Order| TE
+    TE -->|7. Atomic Transaction Commit| DB
+    TE -->|8. Broadcast Live Trades| WS --> C2
 ```
 
 ---
 
-## 🛡️ Order Lifecycle & Execution Logic
+## 🛡️ Order Lifecycle & Financial Escrow
 
 ### Supported Order Types
 
-- **`LIMIT`**: A price-capped order. Enters the `TreeMap` book and matches against existing opposing orders at the specified limit price or better. Unfilled balance rests in the FIFO queue.
-- **`MARKET`**: Aggressive liquidity-taking order. Sweeps opposing orders immediately at current market depth. Rejects if opposing liquidity is empty.
-- **`STOP_LOSS`**: Conditional risk mitigation order. Remains off-book until an executed trade crosses the stop price threshold, then fires as a `MARKET` order:
+- **`LIMIT`**: A price-capped order. Rest in the `TreeMap` book until matched against opposing orders at the limit price or better.
+- **`MARKET`**: Aggressive liquidity-taking order. Sweeps opposing orders immediately at current market depth.
+- **`STOP_LOSS`**: Conditional risk mitigation order. Stored off-book until an executed trade crosses the stop price threshold, then fires as a `MARKET` order:
   - *Sell Stop-Loss:* Fires when $\text{Market Price} \le \text{Stop Price}$.
   - *Buy Stop-Loss:* Fires when $\text{Market Price} \ge \text{Stop Price}$.
 - **`TAKE_PROFIT`**: Conditional profit-securing order:
@@ -176,52 +141,71 @@ An OCO group connects two conditional orders (e.g., Take-Profit and Stop-Loss) u
 └──────────────────────────────┘                └──────────────────────────────┘
 ```
 
-When either order triggers or is manually cancelled, the matching engine purges the counterpart order from both memory and the database to eliminate double-spend risk.
+When either order triggers or is manually cancelled, the matching engine purges the counterpart order from both memory and the database.
 
-### Pre-Trade Balance Checks & Settlement
+### Balance Escrow (Free vs. Locked Balance)
 
-Before any order is placed on the order book:
+To prevent double-spending attacks, the system maintains two balance buckets per asset:
 
-1. **Buy Order:** The engine verifies that user has $\text{Free USD} \ge \text{Price} \times \text{Quantity}$.
-2. **Sell Order:** The engine verifies that user has $\text{Free Base Asset} \ge \text{Quantity}$.
-3. **Settlement:** When trades match, `processTrade()` synchronously shifts balances between buyer and seller wallets and persists the updated state.
+1. **Order Placement (Locking Funds):**
+   - **Buy Limit Order:** Locks $\text{Price} \times \text{Quantity}$ USD (`free -= cost`, `locked += cost`).
+   - **Sell Limit Order:** Locks $\text{Quantity}$ of base asset (`free -= qty`, `locked += qty`).
+   - If free balance is insufficient, the order is rejected immediately with an error.
+2. **Trade Settlement (Deducting Locked Funds):**
+   - Buyer: Locked USD is deducted, acquired base asset is credited to free balance. If the order filled at a price better than limit, any excess locked funds are unlocked back to free USD.
+   - Seller: Locked base asset is deducted, acquired USD is credited to free balance.
+3. **Order Cancellation (Unlocking Funds):**
+   - Any unfilled portion of a resting order is returned from locked balance back to free balance.
 
 ---
 
-## ⚖️ Technical Trade-offs & Planned Evolutions
+## ⚖️ Technical Deep Dive & Concurrency
 
-### 1. Why `BigDecimal` is used now & What will replace it
+### 1. Algorithmic Complexity of OrderBook (`TreeMap` + `ArrayDeque`)
 
-- **Current Choice (`java.math.BigDecimal`):**  
-  Standard `Double` or `Float` cannot be used in financial applications due to IEEE 754 representation issues (e.g., `0.1 + 0.2 = 0.30000000000000004`). `BigDecimal` guarantees exact decimal arithmetic across the engine and PostgreSQL numeric columns.
-- **The Drawback:**  
-  `BigDecimal` is an immutable heap object. Every arithmetic operation creates new heap allocations, leading to Garbage Collector (GC) churn under extreme throughput.
-- **Future Replacement:**  
-  **Fixed-Point Integer Representation (`Long` / Kotlin `value class`):**  
-  Representing prices and quantities as 64-bit integer units scaled by a fixed multiplier (e.g., $10^8$ for Bitcoin satoshis):
-```kotlin
-@JvmInline
-value class Price(val raw: Long)
+- **Best Bid / Best Ask Retrieval:**  
+  $\mathcal{O}(\log P)$ where $P$ is the number of distinct price levels. In Java's `TreeMap` (a Red-Black binary search tree), `firstEntry()` must traverse down from the root to the leftmost leaf node.
+- **Price Level Insertion:**  
+  $\mathcal{O}(\log P)$ to locate or create the price node in the Red-Black tree, plus $\mathcal{O}(1)$ to append the order to the end of the `ArrayDeque`.
+- **Level 2 Depth Serialization:**  
+  `bids.values.flatten()` and `asks.values.flatten()` transform the nested queues into flat order lists for HTTP responses. When an order is completely filled, its price key is removed from the `TreeMap` to prevent empty queues from remaining in the tree.
+
+### 2. Thread Safety & Synchronization
+
+Netty handles incoming HTTP connections concurrently across a thread pool. To prevent race conditions, corrupted tree pointers, and `ConcurrentModificationException`:
+- Order book insertions, matching cycles, and cancellations inside `TradingEngine` are guarded by a dedicated `ReentrantLock`.
+- User portfolios and active order books are stored in `ConcurrentHashMap`.
+
+### 3. Atomic Database Transactions (ACID)
+
+Trade execution involves multiple persistence operations:
+1. Inserting trade records into `trades`.
+2. Updating remaining quantities and statuses in `orders`.
+3. Updating buyer and seller balances in `portfolios`.
+
+All operations execute inside an atomic Exposed `transaction { ... }` block, guaranteeing that if any query fails, the entire transaction rolls back cleanly.
+
+### 4. Precision & Arithmetic
+
+- All financial calculations employ `java.math.BigDecimal` with scale 8 precision to eliminate floating-point rounding errors.
+- Decimal comparisons in test suites use `compareTo == 0` rather than `.equals()` to avoid scale mismatch false failures.
+
+---
+
+## 🌐 Real Market Data Ingestion (Binance Stream)
+
+The engine features an asynchronous Ktor WebSocket client (`BinanceMarketDataService`) that subscribes to the Binance public trade stream:
+
+```
+wss://stream.binance.com:9443/ws/btcusdt@trade
 ```
 
-### 2. Price-Level Bucketing (`TreeMap` + `ArrayDeque`)
+Incoming JSON ticks are decoded asynchronously, converting market prices into the engine's internal coordinate system to evaluate and trigger Stop-Loss and Take-Profit orders automatically.
 
-- **Current Implementation:**  
-  Refactored from linear `mutableListOf` sorting to `TreeMap<BigDecimal, ArrayDeque<Order>>` (with `Collections.reverseOrder()` for bids).
-- **Performance Impact:**  
-  - Finding the Best Bid and Best Ask is now $\mathcal{O}(1)$ via `firstEntry()`.
-  - Inserting an order into a price bucket is $\mathcal{O}(\log P)$ (where $P$ is the number of distinct price levels) with $\mathcal{O}(1)$ FIFO queue append.
-  - Calling `.flatten()` converts nested queues into flat order lists for serialization when querying depth.
-- **Future Evolution:**  
-  Adding a secondary `HashMap<OrderId, OrderNode>` index with intrusive doubly-linked lists to achieve $\mathcal{O}(1)$ order cancellation.
-
-### 3. Concurrency & Concurrency Model
-
-- **Current State:**  
-  Synchronous execution inside Netty worker threads and Exposed database transactions.
-- **Future Evolution:**  
-  **Single-Writer Architecture (Disruptor / Actor Pattern):**  
-  Publishing incoming commands to a lock-free ring buffer (LMAX Disruptor or Kotlin Coroutine `Channel`), where a single dedicated thread processes order book mutations sequentially without lock contention.
+The live stream can be enabled by setting the environment variable:
+```bash
+ENABLE_BINANCE_FEED=true
+```
 
 ---
 
@@ -229,45 +213,57 @@ value class Price(val raw: Long)
 
 ```
 TradingEngine/
+├── .github/
+│   └── workflows/
+│       └── ci.yml                      # GitHub Actions automated test workflow
 ├── src/
 │   ├── main/
 │   │   └── kotlin/
-│   │       ├── Main.kt                     # Application entry point, DB init & Netty server
+│   │       ├── Main.kt                 # Application entry point, DB init & Netty server
 │   │       ├── database/
-│   │       │   ├── DatabaseFactory.kt      # Exposed connection pool & schema setup
-│   │       │   └── Tables.kt               # PostgreSQL/H2 table definitions
+│   │       │   ├── DatabaseFactory.kt  # HikariCP pool, DB config & schema creation
+│   │       │   └── Tables.kt           # Users, Portfolios, Orders, Trades tables
 │   │       ├── dto/
-│   │       │   └── OrderDtos.kt            # REST DTOs, input validation & domain mappers
+│   │       │   └── OrderDtos.kt        # DTO models, validation & domain mappers
 │   │       ├── engine/
-│   │       │   ├── Order.kt                # Order domain model & enums
-│   │       │   ├── OrderBook.kt            # TreeMap + FIFO order book & matching logic
-│   │       │   ├── Trade.kt                # Executed trade transaction record
-│   │       │   ├── TradingEngine.kt        # Multi-symbol coordinator, triggers & recovery
-│   │       │   └── UserPortfolio.kt        # Wallet balance ledger & settlement
+│   │       │   ├── Order.kt            # Order domain model & execution enums
+│   │       │   ├── OrderBook.kt        # TreeMap + FIFO order book & matching logic
+│   │       │   ├── Trade.kt            # Executed trade transaction record
+│   │       │   ├── TradingEngine.kt    # Thread-safe coordinator, triggers & recovery
+│   │       │   └── UserPortfolio.kt    # Escrow ledger (Free vs Locked)
+│   │       ├── marketdata/
+│   │       │   └── BinanceMarketDataService.kt # Binance public trade WebSocket client
 │   │       ├── repository/
-│   │       │   ├── OrderRepository.kt      # Active & trigger order persistence
-│   │       │   ├── PortfolioRepository.kt  # User wallet persistence
-│   │       │   └── TradeRepository.kt      # Executed trade history persistence
+│   │       │   ├── OrderRepository.kt  # Active & trigger order persistence
+│   │       │   ├── PortfolioRepository.kt # Free & locked wallet persistence
+│   │       │   ├── TradeRepository.kt  # Trade history persistence
+│   │       │   └── UserRepository.kt   # User registration & BCrypt hash lookups
 │   │       ├── routes/
-│   │       │   ├── Routing.kt              # Ktor HTTP endpoints & StatusPages
-│   │       │   ├── Security.kt             # JWT authentication & IP rate limiting
-│   │       │   └── WebSockets.kt           # Real-time trade stream broadcaster
+│   │       │   ├── Routing.kt          # REST endpoints, register, login, StatusPages
+│   │       │   ├── Security.kt         # BCrypt password hashing & JWT authentication
+│   │       │   └── WebSockets.kt       # Real-time trade broadcaster (/ws/trades)
 │   │       └── util/
-│   │           └── CurrencyUtils.kt        # Symbol & currency parsing helpers
+│   │           └── CurrencyUtils.kt    # Symbol & currency parsing helpers
 │   └── test/
 │       └── kotlin/
-│           ├── OrderBookTest.kt            # Matching, FIFO priority & TreeMap unit tests
-│           ├── TradeTest.kt                # Trade value computation tests
-│           ├── TradingEngineTest.kt        # Integration tests (Stop-Loss, TP, OCO, DB)
-│           └── UserPortfolioTest.kt        # Balance deposit & invariant tests
-├── build.gradle.kts                        # Gradle build & dependencies
-├── settings.gradle.kts                     # Project settings
-└── README.md                               # Project documentation
+│           ├── ConcurrencyTest.kt      # Multi-threaded double-spend & race condition tests
+│           ├── OrderBookTest.kt        # Matching, FIFO priority & TreeMap tests
+│           ├── TradeTest.kt            # Trade value computation tests
+│           ├── TradingEngineTest.kt    # Integration tests (Stop-Loss, TP, OCO, recovery)
+│           ├── UserPortfolioTest.kt    # Free/locked balance transition tests
+│           └── benchmark/
+│               └── OrderBookBenchmark.kt # JMH microbenchmark suite
+├── Dockerfile                          # Multi-stage container build
+├── docker-compose.yml                  # Stack compose with PostgreSQL & Healthcheck
+├── build.gradle.kts                    # Gradle build configuration
+├── gradle.properties                   # JVM & compiler settings
+├── settings.gradle.kts                 # Project settings
+└── README.md                           # Documentation
 ```
 
 ---
 
-## 📡 REST & WebSocket API Specification (v1)
+## 📡 REST & WebSocket API Specification
 
 **Base URL:** `http://localhost:8081/api/v1`  
 **WebSocket Feed:** `ws://localhost:8081/ws/trades`
@@ -276,26 +272,48 @@ TradingEngine/
 
 | Method | Endpoint | Auth Required | Description | Status Codes |
 | :---: | :--- | :---: | :--- | :---: |
-| `POST` | `/login` | No | Authenticate user and receive a JWT Bearer token | `200`, `400` |
+| `POST` | `/register` | No | Register a new user with username and password | `201`, `400`, `409` |
+| `POST` | `/login` | No | Authenticate user and receive a JWT Bearer token | `200`, `400`, `401` |
 | `GET` | `/orderbook/{symbol}` | No | Fetch current depth of bids and asks | `200`, `400` |
-| `POST` | `/orders` | **JWT** | Submit a new order (LIMIT, MARKET, STOP_LOSS, TP, OCO) | `201`, `400`, `401` |
-| `DELETE` | `/orders/{symbol}/{id}` | **JWT** | Cancel an active book order or pending trigger | `200`, `400`, `401`, `404` |
-| `POST` | `/wallet/deposit` | **JWT** | Deposit funds into authenticated user's wallet | `200`, `400`, `401` |
-| `GET` | `/wallet` | **JWT** | Retrieve wallet balances for authenticated user | `200`, `401` |
-| `GET` | `/trades` | **JWT** | Retrieve filled trade history for authenticated user | `200`, `401` |
+| `POST` | `/orders` | **JWT** | Submit order (LIMIT, MARKET, STOP_LOSS, TP, OCO) | `201`, `400`, `401` |
+| `DELETE` | `/orders/{symbol}/{id}` | **JWT** | Cancel active order or pending trigger | `200`, `400`, `401`, `404` |
+| `POST` | `/wallet/deposit` | **JWT** | Deposit funds into free balance | `200`, `400`, `401` |
+| `GET` | `/wallet` | **JWT** | Retrieve free and locked balances | `200`, `401` |
+| `GET` | `/trades` | **JWT** | Retrieve executed trade history | `200`, `401` |
 | `WS` | `/ws/trades` | No | Real-time JSON stream of executed trades | `101` |
 
 ---
 
 ### Request & Response Examples
 
-#### 1. Authenticate & Obtain JWT
+#### 1. Register User
+
+`POST /api/v1/register`
+
+```json
+{
+  "username": "alice",
+  "password": "supersecretpassword"
+}
+```
+
+Response `201 Created`:
+
+```json
+{
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "userId": "USR-a1b2c3d4"
+}
+```
+
+#### 2. Login User
 
 `POST /api/v1/login`
 
 ```json
 {
-  "userId": "usr_alice"
+  "username": "alice",
+  "password": "supersecretpassword"
 }
 ```
 
@@ -303,11 +321,12 @@ Response `200 OK`:
 
 ```json
 {
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "userId": "USR-a1b2c3d4"
 }
 ```
 
-#### 2. Deposit Funds
+#### 3. Deposit Funds
 
 `POST /api/v1/wallet/deposit`  
 Header: `Authorization: Bearer <TOKEN>`
@@ -321,7 +340,7 @@ Header: `Authorization: Bearer <TOKEN>`
 
 Response `200 OK`: `"Deposit successful."`
 
-#### 3. Submit Limit Order
+#### 4. Submit Limit Order (Locks Funds in Escrow)
 
 `POST /api/v1/orders`  
 Header: `Authorization: Bearer <TOKEN>`
@@ -346,7 +365,7 @@ Response `201 Created`:
 }
 ```
 
-#### 4. View Balances
+#### 5. View Balances (Free vs. Locked)
 
 `GET /api/v1/wallet`  
 Header: `Authorization: Bearer <TOKEN>`
@@ -355,44 +374,56 @@ Response `200 OK`:
 
 ```json
 {
-  "userId": "usr_alice",
+  "userId": "USR-a1b2c3d4",
   "balances": {
-    "USD": "10000.00",
-    "BTC": "1.50"
+    "USD": {
+      "free": "10000.00000000",
+      "locked": "90000.00000000"
+    },
+    "BTC": {
+      "free": "0.00000000",
+      "locked": "0.00000000"
+    }
   }
 }
 ```
 
 ---
 
-## 🚀 Getting Started & Local Setup
+## 🐳 Docker & Local Setup
 
-### Prerequisites
+### Run with Docker Compose (Recommended)
 
-- **JDK 21** or later
-- **PostgreSQL** (running on port `5432` with database `trading_db`, user `postgres`, password `postgrespassword`)
-- **Gradle 8.x+** (or the included `./gradlew` wrapper)
-
-### Build and Run
+Start PostgreSQL and the Trading Engine with a single command:
 
 ```bash
-git clone https://github.com/botacz/TradingEngine.git
-cd TradingEngine
+docker-compose up --build
+```
+
+The PostgreSQL database initializes with a healthcheck, and the Trading Engine binds to port `8081`.
+
+### Local Manual Setup
+
+1. **Prerequisites:** JDK 21 and a running PostgreSQL instance (`trading_db`).
+2. **Build and Test:**
+```bash
 ./gradlew build
+./gradlew test
+```
+3. **Run Application:**
+```bash
 ./gradlew run
 ```
 
-The server starts on `http://localhost:8081`.
-
 ---
 
-## 🧪 End-to-End Simulation Walkthrough
+## 🧪 End-to-End Walkthrough
 
 ### PowerShell (Windows)
 
 ```powershell
-$ALICE_TOKEN = (curl.exe -s -X POST http://localhost:8081/api/v1/login -H "Content-Type: application/json" -d '{\"userId\":\"usr_alice\"}' | ConvertFrom-Json).token
-$BOB_TOKEN = (curl.exe -s -X POST http://localhost:8081/api/v1/login -H "Content-Type: application/json" -d '{\"userId\":\"usr_bob\"}' | ConvertFrom-Json).token
+$ALICE_TOKEN = (curl.exe -s -X POST http://localhost:8081/api/v1/register -H "Content-Type: application/json" -d '{\"username\":\"alice\",\"password\":\"alicepassword\"}' | ConvertFrom-Json).token
+$BOB_TOKEN = (curl.exe -s -X POST http://localhost:8081/api/v1/register -H "Content-Type: application/json" -d '{\"username\":\"bob\",\"password\":\"bobpassword\"}' | ConvertFrom-Json).token
 
 curl.exe -X POST http://localhost:8081/api/v1/wallet/deposit -H "Content-Type: application/json" -H "Authorization: Bearer $ALICE_TOKEN" -d '{\"amount\":\"100000.00\",\"currency\":\"USD\"}'
 curl.exe -X POST http://localhost:8081/api/v1/wallet/deposit -H "Content-Type: application/json" -H "Authorization: Bearer $BOB_TOKEN" -d '{\"amount\":\"2.00\",\"currency\":\"BTC\"}'
@@ -407,8 +438,8 @@ curl.exe http://localhost:8081/api/v1/wallet -H "Authorization: Bearer $BOB_TOKE
 ### Bash (Linux / macOS)
 
 ```bash
-ALICE_TOKEN=$(curl -s -X POST http://localhost:8081/api/v1/login -H "Content-Type: application/json" -d '{"userId":"usr_alice"}' | jq -r .token)
-BOB_TOKEN=$(curl -s -X POST http://localhost:8081/api/v1/login -H "Content-Type: application/json" -d '{"userId":"usr_bob"}' | jq -r .token)
+ALICE_TOKEN=$(curl -s -X POST http://localhost:8081/api/v1/register -H "Content-Type: application/json" -d '{"username":"alice","password":"alicepassword"}' | jq -r .token)
+BOB_TOKEN=$(curl -s -X POST http://localhost:8081/api/v1/register -H "Content-Type: application/json" -d '{"username":"bob","password":"bobpassword"}' | jq -r .token)
 
 curl -s -X POST http://localhost:8081/api/v1/wallet/deposit -H "Content-Type: application/json" -H "Authorization: Bearer $ALICE_TOKEN" -d '{"amount":"100000.00","currency":"USD"}'
 curl -s -X POST http://localhost:8081/api/v1/wallet/deposit -H "Content-Type: application/json" -H "Authorization: Bearer $BOB_TOKEN" -d '{"amount":"2.00","currency":"BTC"}'
@@ -422,32 +453,36 @@ curl -s http://localhost:8081/api/v1/trades -H "Authorization: Bearer $ALICE_TOK
 
 ---
 
-## 🔬 Testing & Verification
+## 🔬 Testing & Benchmarking
 
-Run the automated test suite (uses isolated in-memory H2 database):
+Execute the automated test suite:
 
 ```bash
 ./gradlew test
 ```
 
-- **`OrderBookTest`**: Validates `TreeMap` price ordering, FIFO priority, partial fills, and cancellation.
-- **`TradingEngineTest`**: Comprehensive integration tests for Stop-Loss execution, Take-Profit execution, OCO auto-cancellation, and database persistence.
-- **`UserPortfolioTest`**: Tests balance checks, overdraft prevention, and ledger adjustments.
-- **`TradeTest`**: Tests total value computation and calculations across currencies.
+- **`ConcurrencyTest`**: Validates race condition immunity and double-spend prevention under concurrent execution.
+- **`OrderBookTest`**: Validates price ordering, FIFO execution priority, and partial order fills.
+- **`TradingEngineTest`**: Integration tests covering Stop-Loss, Take-Profit, OCO linked cancellations, and database crash recovery.
+- **`UserPortfolioTest`**: Tests balance transitions between Free and Locked states.
+- **`TradeTest`**: Tests precision arithmetic and trade value calculations.
+- **`OrderBookBenchmark`**: JMH throughput microbenchmark for order matching cycles.
 
 ---
 
 ## 🔮 Roadmap & Planned Next Steps
 
-- [x] **Data Structure Refactoring:** Replaced `mutableListOf` with `TreeMap<BigDecimal, ArrayDeque<Order>>` for $\mathcal{O}(1)$ best bid/ask and $\mathcal{O}(\log P)$ insertion.
-- [x] **Real-Time Market Data Feeds:** Added Ktor WebSockets (`/ws/trades`) for streaming live tick-by-tick executed trades.
-- [x] **REST API & Validation Enhancements:** Exposed conditional order fields, added strict positive-number validation, and configured Ktor `StatusPages` for clean HTTP 400 error responses.
-- [x] **Security, Authentication & Rate Limiting:** Secured private routes with JWT Bearer tokens (`HMAC256`) and added IP-based Token Bucket rate limiting.
-- [x] **Database & Persistence:** Integrated PostgreSQL/H2 using JetBrains Exposed for persistent portfolios, orders, triggers, and trade history.
-- [ ] **O(1) Order Cancellation Index:** Add a `HashMap<OrderId, OrderNode>` with intrusive doubly-linked lists for constant-time cancellations.
-- [ ] **Fixed-Point Primitive Accounting:** Replace heap-allocated `BigDecimal` with 64-bit integer fixed-point types (`Long` with $10^8$ scale) to reduce GC pressure.
-- [ ] **Single-Writer Concurrency Model:** Introduce an LMAX Disruptor / Coroutine `Channel` loop to eliminate lock contention.
-- [ ] **Benchmarking & Containerization:** Add JMH throughput benchmarks and a `docker-compose.yml` setup for one-command deployment.
+- [x] **Data Structure Refactoring:** Replaced `mutableListOf` with `TreeMap<BigDecimal, ArrayDeque<Order>>`.
+- [x] **Real-Time Market Data Feeds:** Live WebSocket trade stream (`/ws/trades`).
+- [x] **REST API & Validation:** Input validation and Ktor `StatusPages` error mapping.
+- [x] **Security & Authentication:** BCrypt password hashing, user registration, JWT Bearer tokens, and IP Token Bucket rate limiting.
+- [x] **Database & Persistence:** PostgreSQL and H2 persistence via Exposed ORM with startup crash recovery.
+- [x] **Financial Integrity (Escrow):** Split Free and Locked balance accounting to eliminate double-spending.
+- [x] **Thread Safety & ACID:** ReentrantLock synchronization and atomic database transactions.
+- [x] **Live Binance Connector:** Background WebSocket client for Binance trade stream ingestion.
+- [x] **Containerization & CI:** Multi-stage `Dockerfile`, `docker-compose.yml`, and GitHub Actions CI workflow.
+- [ ] **Fixed-Point Primitive Accounting:** Migration from `BigDecimal` to 64-bit integer fixed-point units (`Long`) to minimize GC allocations.
+- [ ] **Single-Writer Ring Buffer:** Implementation of an LMAX Disruptor / Coroutine Channel architecture to achieve zero lock contention.
 
 ---
 

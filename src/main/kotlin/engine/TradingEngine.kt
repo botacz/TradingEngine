@@ -1,8 +1,12 @@
 package engine
 
-import java.math.BigDecimal
+import org.jetbrains.exposed.sql.transactions.transaction
 import repository.*
 import util.toBaseCurrency
+import java.math.BigDecimal
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 class TradingEngine(
     private val portfolioRepository: PortfolioRepository,
@@ -10,8 +14,9 @@ class TradingEngine(
     private val orderRepository: OrderRepository,
     private val onTradeExecuted: (Trade) -> Unit = {}
 ) {
-    private val orderBooks = mutableMapOf<String, OrderBook>()
-    private val users = mutableMapOf<String, UserPortfolio>()
+    private val engineLock = ReentrantLock()
+    private val orderBooks = ConcurrentHashMap<String, OrderBook>()
+    private val users = ConcurrentHashMap<String, UserPortfolio>()
     private val pendingTriggerOrders = mutableListOf<Order>()
 
     init {
@@ -26,10 +31,10 @@ class TradingEngine(
     }
 
     fun getOrderBook(symbol: String): OrderBook {
-        return orderBooks.getOrPut(symbol) { OrderBook(symbol) }
+        return orderBooks.computeIfAbsent(symbol) { OrderBook(symbol) }
     }
 
-    fun placeOrder(user: UserPortfolio, order: Order): List<Trade> {
+    fun placeOrder(user: UserPortfolio, order: Order): List<Trade> = engineLock.withLock {
         users[user.id] = user
 
         if (order.execution == OrderExecution.STOP_LOSS || order.execution == OrderExecution.TAKE_PROFIT) {
@@ -53,9 +58,7 @@ class TradingEngine(
             OrderType.SELL -> Pair(order.quantity, order.symbol.toBaseCurrency())
         }
 
-        if (!user.hasEnoughBalance(requiredAmount, requiredCurrency)) {
-            throw IllegalArgumentException("Insufficient funds. Required: $requiredAmount $requiredCurrency")
-        }
+        user.lockFunds(requiredAmount, requiredCurrency)
 
         orderRepository.saveOrder(order)
         orderBook.addOrder(order)
@@ -65,32 +68,50 @@ class TradingEngine(
 
         val trades = orderBook.matchOrders()
 
-        for (tracked in trackedOrders) {
-            val initialQty = initialQuantities[tracked.id] ?: tracked.quantity
-            if (tracked.quantity <= BigDecimal.ZERO) {
-                orderRepository.updateOrder(tracked.id, BigDecimal.ZERO, "FILLED")
-            } else if (tracked.quantity < initialQty) {
-                orderRepository.updateOrder(tracked.id, tracked.quantity, "PARTIALLY_FILLED")
+        transaction {
+            for (tracked in trackedOrders) {
+                val initialQty = initialQuantities[tracked.id] ?: tracked.quantity
+                if (tracked.quantity <= BigDecimal.ZERO) {
+                    orderRepository.updateOrder(tracked.id, BigDecimal.ZERO, "FILLED")
+                } else if (tracked.quantity < initialQty) {
+                    orderRepository.updateOrder(tracked.id, tracked.quantity, "PARTIALLY_FILLED")
+                }
+            }
+
+            for (trade in trades) {
+                tradeRepository.saveTrade(trade)
+
+                val buyer = getOrCreatePortfolio(trade.buyerId)
+                val seller = getOrCreatePortfolio(trade.sellerId)
+
+                buyer.processTrade(trade, OrderType.BUY, fromLocked = true)
+                if (order.id.startsWith("ORD-") && order.type == OrderType.BUY && order.price != null && order.price > trade.price) {
+                    val excessPerUnit = order.price - trade.price
+                    buyer.unlockFunds(excessPerUnit * trade.quantity, "USD")
+                }
+
+                seller.processTrade(trade, OrderType.SELL, fromLocked = true)
             }
         }
 
         for (trade in trades) {
-            tradeRepository.saveTrade(trade)
-
-            getOrCreatePortfolio(trade.buyerId).processTrade(trade, OrderType.BUY)
-            getOrCreatePortfolio(trade.sellerId).processTrade(trade, OrderType.SELL)
-
             onTradeExecuted(trade)
-
             checkTriggerOrders(trade)
         }
 
         return trades
     }
 
-    fun cancelOrder(symbol: String, orderId: String): Boolean {
-        val removedFromBook = orderBooks[symbol]?.deleteOrder(orderId) == true
-        if (removedFromBook) {
+    fun cancelOrder(symbol: String, orderId: String): Boolean = engineLock.withLock {
+        val removedFromBook = orderBooks[symbol]?.removeOrder(orderId)
+        if (removedFromBook != null) {
+            val user = getOrCreatePortfolio(removedFromBook.userId)
+            if (removedFromBook.type == OrderType.BUY) {
+                val price = removedFromBook.price ?: BigDecimal.ZERO
+                user.unlockFunds(price * removedFromBook.quantity, "USD")
+            } else {
+                user.unlockFunds(removedFromBook.quantity, removedFromBook.symbol.toBaseCurrency())
+            }
             orderRepository.deleteOrder(orderId)
             return true
         }
@@ -101,10 +122,24 @@ class TradingEngine(
             val groupOrders = pendingTriggerOrders.filter { it.ocoGroupId == pendingOrder.ocoGroupId }
             groupOrders.forEach { orderRepository.deleteOrder(it.id) }
             pendingTriggerOrders.removeAll(groupOrders)
+            true
         } else {
             orderRepository.deleteOrder(pendingOrder.id)
             pendingTriggerOrders.remove(pendingOrder)
+            true
         }
+    }
+
+    fun onMarketPriceUpdate(symbol: String, price: BigDecimal) = engineLock.withLock {
+        val syntheticTrade = Trade(
+            id = "EXT-${System.currentTimeMillis()}",
+            symbol = symbol,
+            price = price,
+            quantity = BigDecimal.ZERO,
+            buyerId = "MARKET_DATA",
+            sellerId = "MARKET_DATA"
+        )
+        checkTriggerOrders(syntheticTrade)
     }
 
     private fun checkTriggerOrders(trade: Trade) {
@@ -149,6 +184,6 @@ class TradingEngine(
     }
 
     fun getOrCreatePortfolio(userId: String): UserPortfolio {
-        return users.getOrPut(userId) { UserPortfolio(userId, portfolioRepository) }
+        return users.computeIfAbsent(userId) { UserPortfolio(userId, portfolioRepository) }
     }
 }

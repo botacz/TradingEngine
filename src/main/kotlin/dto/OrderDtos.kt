@@ -50,9 +50,15 @@ data class DepositRequest(
 )
 
 @Serializable
+data class BalanceDto(
+    val free: String,
+    val locked: String
+)
+
+@Serializable
 data class WalletResponse(
     val userId: String,
-    val balances: Map<String, String>
+    val balances: Map<String, BalanceDto>
 )
 
 @Serializable
@@ -63,6 +69,25 @@ data class TradeDto(
     val quantity: String,
     val buyerId: String,
     val sellerId: String
+)
+
+@Serializable
+data class RegisterRequest(
+    val username: String,
+    val password: String
+)
+
+@Serializable
+data class LoginRequest(
+    val username: String? = null,
+    val userId: String? = null,
+    val password: String? = null
+)
+
+@Serializable
+data class AuthResponse(
+    val token: String,
+    val userId: String
 )
 
 fun Trade.toDto(): TradeDto = TradeDto(
